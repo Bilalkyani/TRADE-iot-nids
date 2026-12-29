@@ -1,0 +1,326 @@
+\documentclass[journal]{IEEEtran}
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\usepackage{url}
+\usepackage{textcomp}
+\usepackage[hidelinks]{hyperref}
+
+\begin{document}
+
+\title{TRADE: Trade-offs of Replay, Adversarial Alignment and Distillation for Evolving IoT Network Intrusion Detection}
+
+\author{Muhammad Bilal, Usama Bin Adil, and Jawad ul Azam%
+\thanks{Muhammad Bilal (Reg.\ No.\ 580378), Usama Bin Adil (Reg.\ No.\ 582644), and Jawad ul Azam (Reg.\ No.\ 581759) are with the School of Electrical Engineering and Computer Science (SEECS), National University of Sciences and Technology (NUST), Islamabad, Pakistan. This manuscript was prepared for EE-981: Network Switching and Routing, MS(IT), Fall 2026, under the guidance of the course instructor, Dr.\ Khuram Shahzad. The corresponding author's e-mail address is to be added before submission.}}
+
+\maketitle
+
+\begin{abstract}
+The Internet of Things (IoT) is heterogeneous and constantly evolving, so Network Intrusion Detection Systems (NIDSs) trained on static data degrade as traffic domains and attack patterns change. Incremental learning updates a detector without retraining on all historical traffic, but sequential training can cause catastrophic forgetting of earlier attacks. We study two modifications of a replay-based IoT NIDS: Knowledge Distillation (KD), which preserves the previous task's outputs, and Domain-Adversarial Neural Network (DANN) training, which reduces feature differences between old and new traffic domains. We extend the JointFT-Mem implementation released with Cerasuolo \emph{et al.} and evaluate the baseline, each modification and their combination on the IoT-NIDD-to-ToN-IoT task sequence, using the same Lopez17CNN backbone, a 100-exemplar memory and three random seeds. KD with weight $\beta=0.3$ raises mean task-aware accuracy from $65.12\%\pm7.33$ to $74.23\%\pm4.90$ and lowers forgetting from $57.46\pm13.79$ to $35.01\pm12.16$ percentage points, at a cost of 4.22 points on the new task. DANN alone lowers mean accuracy to $60.52\%\pm4.89$, and DANN combined with KD reaches $61.81\%\pm5.60$, below KD alone. Output-preserving distillation is therefore the more useful intervention in this setting, whereas domain alignment gave no measurable benefit. The conclusions are limited by three seeds, one shared data split and two tasks.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Internet of Things, network intrusion detection, incremental learning, catastrophic forgetting, knowledge distillation, domain adaptation, domain-adversarial training.
+\end{IEEEkeywords}
+
+%=====================================================================
+\section{Introduction}
+\label{sec:intro}
+The Internet of Things (IoT) connects devices with different hardware capabilities, communication patterns and application requirements. This diversity creates a changing network environment in which a Network Intrusion Detection System (NIDS) must recognize both established and newly emerging malicious traffic. A detector trained once on a fixed dataset becomes less reliable when the deployed traffic changes, and retraining from scratch for every new traffic domain is costly. It may also be impossible, because historical traffic often cannot be retained for operational or privacy reasons.
+
+Incremental learning addresses this by updating a model sequentially as new tasks or domains arrive. Neural networks, however, tend to overwrite previously learned parameters when optimized on new data, a phenomenon called catastrophic forgetting~\cite{mccloskey1989,kirkpatrick2017}. For security monitoring this is particularly harmful: a detector may adapt to recent traffic while losing the ability to recognize attacks it has already seen. Cerasuolo \emph{et al.}~\cite{cerasuolo2025} study adaptable, incremental and explainable IoT intrusion detection and release their code. Their Joint Fine-Tuning with Memory (JointFT-Mem) configuration keeps a small exemplar memory from the earlier task and trains on it jointly with the new data. In our reproduction, this replay baseline still loses most of its first-task accuracy, and the loss varies strongly between random seeds.
+
+Two remedies suggest themselves. Knowledge Distillation (KD)~\cite{hinton2015,li2018} constrains the \emph{outputs} of the updated model to stay close to those of the previous model. A Domain-Adversarial Neural Network (DANN)~\cite{ganin2016}, trained through a Gradient Reversal Layer (GRL), constrains the \emph{features} so that old and new traffic domains become harder to tell apart. Whether either helps a replay baseline with a very small memory, and whether they combine well, is not obvious in advance (Section~\ref{sec:gap}). This paper asks: (i) can KD preserve first-task performance while retaining useful new-task accuracy; (ii) does adversarial domain alignment improve transfer between the two IoT datasets; and (iii) is combining the two beneficial? Our contributions are:
+\begin{itemize}
+\item We implement KD, DANN and their combination within the released JointFT-Mem code, retaining the baseline data pipeline and principal training settings.
+\item We evaluate four configurations over three random seeds on the sequence from the IoT Network Intrusion Dataset (IoT-NIDD) to ToN-IoT, and report the mean and standard deviation of task-aware accuracy and forgetting.
+\item We quantify the accuracy--forgetting trade-off: KD raises mean accuracy by 9.11 percentage points over the reproduced baseline, and a sensitivity sweep shows where distillation becomes too restrictive.
+\item We report the negative DANN and combined-model results, and offer explanations that are explicitly labelled as hypotheses and not as established causes.
+\end{itemize}
+We call the study TRADE, after the trade-offs of replay, adversarial alignment and distillation that it examines. Section~\ref{sec:related} reviews related work and the research gap, Section~\ref{sec:method} describes the method, Section~\ref{sec:setup} the experimental setup, Section~\ref{sec:results} the results, Section~\ref{sec:disc} discusses them, and Section~\ref{sec:lim} gives limitations and future work.
+
+%=====================================================================
+\section{Related Work}
+\label{sec:related}
+
+\subsection{Incremental Learning and Replay}
+Incremental learning incorporates new information without requiring the full historical training set. Regularization methods penalize changes to parameters that matter for earlier tasks~\cite{kirkpatrick2017}, and replay methods keep a small memory of earlier examples and mix them with new-task samples~\cite{rebuffi2017}. Several methods combine replay with distillation or with a correction of the bias towards recent classes~\cite{rebuffi2017,wu2019}. Surveys compare these families~\cite{masana2023}, and a useful taxonomy separates task-, domain- and class-incremental scenarios~\cite{vandeven2022}. The JointFT-Mem experiment evaluated here follows the replay strategy: after the first task, 100 exemplars are retained and replayed during the second~\cite{cerasuolo2025}. A small memory cannot fully represent the original distribution and does not guarantee preservation of the old decision function.
+
+\subsection{Knowledge Distillation}
+KD transfers information from a teacher network to a student through softened output distributions, which carry more information than hard labels~\cite{hinton2015}. In incremental learning, a frozen previous-task model can act as the teacher while the updated model learns the new task~\cite{li2018}. We apply this principle to the first-task output head and use it to supplement, not replace, the original classification loss.
+
+\subsection{Domain-Adversarial Adaptation}
+A DANN learns features that are useful for the primary task but less informative about the domain of origin. A domain classifier is trained to separate source from target features, while a GRL reverses its gradient on the way into the feature extractor~\cite{ganin2016}; it has since been used to transfer detectors from conventional network traffic to IoT~\cite{wang2025}, and a controlled benchmark studies heterogeneous domain adaptation for IoT intrusion detection~\cite{chizari2026}. Such alignment does not guarantee that class-discriminative boundaries are preserved, particularly when source examples are scarce or class distributions differ between domains.
+
+\subsection{IoT Intrusion Detection and Heterogeneity}
+Convolutional networks over the first packets of a flow are a common choice for IoT traffic classification~\cite{lopez2017}, and hybrid CNN--LSTM models that add temporal learning have been proposed for multi-class IoT intrusion detection~\cite{ikhlas2026}. Such detectors are trained offline on a fixed dataset, whereas our setting updates a detector sequentially. Public IoT intrusion datasets such as Edge-IIoT~\cite{ferrag2022}, ToN-IoT~\cite{moustafa2021} and IoT-NIDD~\cite{kang2019} differ in testbed, device mix and attack tooling, so a model trained on one faces a domain shift on the others. Cerasuolo \emph{et al.}~\cite{cerasuolo2025} evaluate incremental and explainable NIDS across these datasets, and Lu \emph{et al.}~\cite{lu2025} address statistical heterogeneity across devices and networks with personalized federated learning and self-labelling, and Aslam \emph{et al.}~\cite{aslam2026} add adaptive aggregation and explainability to federated intrusion detection for heterogeneous IoT. Recent incremental IoT detectors embed replay and distillation in larger systems: Guo \emph{et al.}~\cite{guo2025} combine a clustering-based memory, multi-level distillation and meta-learned class weighting, Wu \emph{et al.}~\cite{wu2026} add client-local replay and distillation to federated class-incremental detection for edge IoT, and Bas \emph{et al.}~\cite{bas2025} study incremental learning for routing-protocol (RPL) attacks, including forgetting and time efficiency. The original study reports F1-based cross-network and incremental results, whereas our experiment reports accuracy for one specific task sequence. Because datasets, protocol and metrics are not aligned, those F1 scores cannot be inserted as comparable rows in our tables, and we make no state-of-the-art (SOTA) claim.
+
+\subsection{Research Gap}
+\label{sec:gap}
+The works above add replay, distillation or domain adaptation to complete detection systems and report system-level scores. What is less clear is how output-level regularization with KD and feature-level alignment with DANN interact when both are added to a very small replay memory, and this interaction is non-trivial for three reasons. First, both objectives act on the same 200-dimensional feature layer. KD keeps the first-task head's outputs fixed, which implicitly asks the features of old-domain inputs to stay where the head expects them, whereas DANN actively moves old-domain features towards the new domain. Second, with only 100 exemplars the source side of the domain classifier is tiny, so alignment may be driven by a few repeated samples. Third, preserving output behaviour and aligning marginal feature distributions address different failure modes: KD targets overwritten decision boundaries, DANN targets distribution mismatch, and which one dominates under a domain shift is an empirical question. In addition, in the IoT-NIDD$\rightarrow$ToN-IoT sequence five of the second task's classes also occur in the first (Section~\ref{sec:setup}), so the tasks overlap in label space as well as differing in domain. Among the works reviewed here, we found no controlled ablation of this interaction on a released replay baseline, so we test the interventions separately and together under identical conditions.
+
+%=====================================================================
+\section{Methodology}
+\label{sec:method}
+
+\subsection{Problem Formulation}
+Task $t=0$ is IoT-NIDD and task $t=1$ is ToN-IoT. An input flow is represented by the first 10 packets and four packet-level fields (packet length, inter-arrival time, direction, and Transmission Control Protocol (TCP) window), and is denoted $x\in\mathbb{R}^{10\times4}$ with class label $y$. The model is trained sequentially: first on Task 0 ($T_0$), then on Task 1 ($T_1$) together with a memory $\mathcal{M}_0$ of 100 Task 0 exemplars. The objective is to learn $T_1$ while retaining $T_0$ performance. The sequence has 10 $T_0$ classes and 12 $T_1$ classes, five of which are shared, giving 17 distinct classes. We evaluate task-aware (TAW) accuracy, where the task identity is available at test time, and task-agnostic (TAG) accuracy, where it is not.
+
+\subsection{Baseline Architecture and Training}
+The baseline is the authors' JointFT-Mem approach, implemented in the Framework for Analysis of Class-Incremental Learning (FACIL)~\cite{masana2023,cerasuolo2025}. Its classifier, Lopez17CNN~\cite{lopez2017}, is a Convolutional Neural Network (CNN) with two convolutional layers of 32 and 64 filters, batch normalization~\cite{ioffe2015}, a 200-dimensional feature representation and one classification head per task. After $T_0$, 100 exemplars are selected at random and stored; $T_1$ training uses all ToN-IoT training flows together with the stored exemplars. The baseline objective is the cross-entropy (CE) loss in (1),
+\begin{equation}
+\mathcal{L}_{\text{CE}}=-\frac{1}{N}\sum_{i=1}^{N}\log p_\theta(y_i\mid x_i),
+\label{eq:ce}
+\end{equation}
+where $N$ is the minibatch size and $p_\theta$ is the predicted class probability. Equation~\eqref{eq:ce} is inherited unchanged in all four configurations.
+
+\subsection{Knowledge Distillation}
+At the start of $T_1$, a frozen copy of the $T_0$ model is kept as the teacher. Let $z^{(0)}_{\text{tch}}(x)$ and $z^{(0)}_{\text{stu}}(x)$ be the teacher and student logits of the $T_0$ head. The KD loss is
+\begin{equation}
+\mathcal{L}_{\text{KD}}=\tau^{2}\,D_{\mathrm{KL}}\!\left[\sigma\!\left(\frac{z^{(0)}_{\text{tch}}(x)}{\tau}\right)\Big\|\,\sigma\!\left(\frac{z^{(0)}_{\text{stu}}(x)}{\tau}\right)\right],
+\label{eq:kd}
+\end{equation}
+where $\sigma$ is the softmax function, $D_{\mathrm{KL}}$ is the Kullback--Leibler divergence and $\tau=2$ is the temperature. As in \eqref{eq:ce}, the loss is averaged over the minibatch. The factor $\tau^2$ keeps gradient magnitudes comparable across temperatures~\cite{hinton2015}. The total objective is
+\begin{equation}
+\mathcal{L}_{\text{KD-total}}=\mathcal{L}_{\text{CE}}+\beta\,\mathcal{L}_{\text{KD}},
+\label{eq:kdtotal}
+\end{equation}
+where $\beta$ controls the strength of the distillation constraint. Equation~\eqref{eq:kd} measures how far the student's softened $T_0$ outputs have drifted from the teacher's, and \eqref{eq:kdtotal} adds this drift penalty to the classification loss. The term is applied to the $T_0$ head for both new ToN-IoT samples and replay exemplars. A seed-1 sensitivity sweep selected $\beta=0.3$ for the multi-seed comparison.
+
+\subsection{Domain-Adversarial Neural Network}
+For DANN, a domain classifier with dimensions $200\rightarrow64\rightarrow2$ is attached to the 200-dimensional feature representation through a GRL. The source domain is represented by stored $T_0$ exemplars (domain label 0) and the target domain by ToN-IoT samples (domain label 1). The domain classifier minimizes the binary cross-entropy $\mathcal{L}_{\text{domain}}=-\frac{1}{N_d}\sum_{j=1}^{N_d}\left[u_j\log\hat{u}_j+(1-u_j)\log(1-\hat{u}_j)\right]$ over the $N_d$ samples of a combined exemplar and ToN-IoT batch, where $u_j\in\{0,1\}$ is the domain label and $\hat{u}_j$ the predicted probability of the target domain, while the GRL is the identity in the forward pass and multiplies the domain gradient entering the feature extractor by $-\lambda(p)$. The reversal coefficient follows the schedule
+\begin{equation}
+\lambda(p)=\lambda_{\max}\left(\frac{2}{1+\exp(-10p)}-1\right),
+\label{eq:lambda}
+\end{equation}
+where $p\in[0,1]$ is the normalized training progress and $\lambda_{\max}=0.3$ in the main comparison. Equation~\eqref{eq:lambda} makes the adversarial pressure grow smoothly from zero at the start of $T_1$ towards the ceiling $\lambda_{\max}$, so the features are not disrupted early in training. The DANN objective is
+\begin{equation}
+\mathcal{L}_{\text{DANN}}=\mathcal{L}_{\text{CE}}+\mathcal{L}_{\text{domain}},
+\label{eq:dann}
+\end{equation}
+where the scale $\lambda(p)$ and the sign reversal act only on the gradient that \eqref{eq:dann} sends to the feature extractor and not on the value of the loss. The implementation logs the domain-classifier accuracy as a diagnostic. A value near 50\% indicates that the classifier cannot reliably separate the two domains, but this is not by itself evidence of better intrusion detection.
+
+\subsection{Combined Objective and Training Flow}
+When both additions are enabled the objective is
+\begin{equation}
+\mathcal{L}_{\text{combined}}=\mathcal{L}_{\text{CE}}+\beta\,\mathcal{L}_{\text{KD}}+\mathcal{L}_{\text{domain}},
+\label{eq:comb}
+\end{equation}
+with $\lambda(p)$ from \eqref{eq:lambda} acting on the domain term as described above; setting $\beta=0$ recovers \eqref{eq:dann}. Fig.~\ref{fig:pipeline} summarizes the sequential design. The $T_0$ model is trained first; its copy becomes the frozen KD teacher and 100 of its training flows form the replay memory. In $T_1$ the student sees new ToN-IoT flows and replay batches, the KD branch constrains the $T_0$ head, the domain branch attempts to reduce domain separability, and the resulting model is evaluated under TAW and TAG protocols.
+
+\begin{figure*}[t]
+\centering
+\resizebox{0.95\textwidth}{!}{%
+\begin{tikzpicture}[
+  box/.style={draw,rounded corners=2pt,align=center,font=\footnotesize,inner sep=3pt,minimum height=0.9cm},
+  loss/.style={draw,dashed,rounded corners=2pt,align=center,font=\footnotesize,inner sep=3pt,minimum height=0.9cm,minimum width=1.9cm},
+  arr/.style={-{Stealth[length=2mm]},thick}]
+\node[box,minimum width=3.0cm] (a) at (0,0) {Task 0: IoT-NIDD\\train baseline};
+\node[box,fill=gray!15,minimum width=3.3cm] (t) at (4.2,2.2) {Frozen Task 0\\teacher (copy)};
+\node[box,minimum width=3.3cm] (m) at (4.2,-0.9) {Exemplar memory\\(100 stored flows)};
+\node[box,minimum width=3.3cm] (n) at (4.2,-2.4) {Task 1: ToN-IoT\\new training flows};
+\node[box,minimum width=3.5cm,minimum height=2.0cm] (s) at (8.7,-1.65) {Student: Lopez17CNN\\shared feature extractor\\+ classification heads};
+\node[box,fill=gray!15,minimum width=3.5cm] (g) at (8.7,-4.3) {GRL + domain head\\$200\rightarrow64\rightarrow2$};
+\node[loss] (lkd) at (12.9,0.3) {KD loss\\Eqs.~\eqref{eq:kd},\eqref{eq:kdtotal}};
+\node[loss] (lce) at (12.9,-1.65) {Cross-entropy loss\\Eq.~\eqref{eq:ce}};
+\node[loss] (ldm) at (12.9,-4.3) {Domain loss\\Eqs.~\eqref{eq:lambda},\eqref{eq:dann}};
+\node[box,minimum width=2.9cm,minimum height=1.9cm] (u) at (16.7,-1.65) {Total loss\\Eq.~\eqref{eq:comb}\\$\rightarrow$ updated model\\TAW / TAG eval.};
+\draw[arr] (a.north) |- (t.west);
+\draw[arr] (a.south) |- (m.west);
+\draw[arr] (m.east) -- (m.east -| s.west);
+\draw[arr] (n.east) -- (n.east -| s.west);
+\draw[arr] (t.east) -| (lkd.north) node[pos=0.22,above,font=\scriptsize] {Task 0 logits (teacher)};
+\draw[arr] (s.east) -- ++(0.5,0) |- (lkd.west);
+\draw[arr] (s.east) -- (lce.west);
+\draw[arr] (s.south) -- node[right,font=\scriptsize] {200-d features} (g.north);
+\draw[arr] (g.east) -- (ldm.west);
+\draw[arr] (lkd.east) -- ++(0.4,0) |- ([yshift=0.4cm]u.west);
+\draw[arr] (lce.east) -- (lce.east -| u.west);
+\draw[arr] (ldm.east) -- ++(0.4,0) |- ([yshift=-0.4cm]u.west);
+\end{tikzpicture}}
+\caption{Overview of the evaluated incremental-learning pipeline. The baseline uses $T_1$ data and the replay memory with the cross-entropy loss \eqref{eq:ce}. KD adds a frozen $T_0$ teacher whose logits constrain the student's $T_0$ head via \eqref{eq:kd} and \eqref{eq:kdtotal}. DANN adds a domain classifier connected through a GRL, scaled by $\lambda(p)$ in \eqref{eq:lambda}, and contributes the domain loss in \eqref{eq:dann}. The configurations differ only in which loss terms of \eqref{eq:comb} are active.}
+\label{fig:pipeline}
+\end{figure*}
+
+\subsection{Computational Considerations}
+The baseline performs one forward and one backward pass per training minibatch. KD requires an additional teacher forward pass to obtain reference logits; the teacher is frozen, so it needs no gradient computation or optimizer updates. DANN adds a small domain head and its loss. Let $C_f$ and $C_b$ be the costs of one backbone forward and backward pass. The baseline per-batch training cost is $O(C_f+C_b)$, and KD adds one frozen-teacher forward pass, giving $O(2C_f+C_b)$. DANN adds a domain-head computation of $O(B(200\cdot64+64\cdot2))$ for batch size $B$, which is linear in $B$ for this fixed-width head. The domain head has $200\cdot64+64\cdot2+64+2=12{,}994$ trainable parameters including biases. KD also stores a frozen teacher during training, adding $O(P)$ parameter memory, where $P$ is the backbone parameter count. At inference neither the teacher nor the domain head is required, so the deployed forward path is the baseline classifier. Floating-point operations (FLOPs), peak memory, inference latency and edge-device energy were not measured; these expressions are analytical estimates and not measured efficiency results.
+
+%=====================================================================
+\section{Experimental Setup}
+\label{sec:setup}
+
+\subsection{Datasets and Task Sequence}
+The experiment uses the prepared data and task definitions of the authors' released repository. $T_0$ is IoT-NIDD (10 classes) and $T_1$ is ToN-IoT (12 classes). Five classes occur in both datasets, giving 17 distinct classes across the sequence. This overlap affects the evaluation in three ways. (i) $T_0$ accuracy is measured on IoT-NIDD test flows only, so it does not reveal how the shared classes behave on ToN-IoT traffic. (ii) KD is applied to ToN-IoT samples as well, so for shared classes it may restrain adaptation to the new domain, or conversely help it; our experiments do not separate the two. (iii) Under TAG evaluation the shared classes appear in two heads, which can blur the task decision. Forgetting is reported in aggregate over the 10 $T_0$ classes, with no per-class breakdown by shared and unshared classes. The original study also covers Edge-IIoT and further learning settings, but we evaluate only this two-task sequence, so no cross-paper SOTA ranking is claimed.
+
+\subsection{Implementation Details}
+All four configurations use the same backbone and training settings, summarized in Table~\ref{tab:config}. The table lists the data sequence, the backbone and input shape, the optimization settings (10 epochs, batch size 64, Stochastic Gradient Descent (SGD) with learning rate 0.1 and no momentum or weight decay), the memory size and validation fraction, and the two method-specific hyper-parameters: the KD temperature and weight and the DANN strength.
+
+\begin{table}[t]
+\caption{Common Experimental Configuration}
+\label{tab:config}
+\centering
+\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+Setting & Value \\
+\midrule
+$T_0$ / $T_1$ & IoT-NIDD / ToN-IoT \\
+Backbone & Lopez17CNN \\
+Input & 4 fields $\times$ 10 packets \\
+Epochs / batch size & 10 / 64 \\
+Optimizer & SGD \\
+Learning rate & 0.1 \\
+Momentum / weight decay & 0 / 0 \\
+Exemplar memory & 100 (random selection) \\
+Validation fraction & 0.1 \\
+Random seeds & 1, 2, 3 \\
+KD temperature $\tau$ & 2 \\
+KD weight (main) & $\beta=0.3$ \\
+DANN strength (main) & $\lambda_{\max}=0.3$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Seeds 1, 2 and 3 control model initialization, batch order and exemplar selection. The repository provides prepared data for seed 1 only, so seeds 2 and 3 reuse the same train/test split and vary training randomness, not data resampling.
+
+\subsection{Evaluation Metrics}
+TAW accuracy is measured separately on $T_0$ and $T_1$ with the task identity supplied at test time. The reported average is
+\begin{equation}
+A_{\text{avg}}=\frac{A_0+A_1}{2},
+\label{eq:avg}
+\end{equation}
+the arithmetic mean of the two task accuracies, which weights both tasks equally regardless of test-set size. Forgetting is the $T_0$ accuracy after $T_0$ training minus the $T_0$ accuracy after $T_1$ training:
+\begin{equation}
+F=A_{0,\text{after }T_0}-A_{0,\text{after }T_1}.
+\label{eq:forget}
+\end{equation}
+Equation~\eqref{eq:avg} summarizes overall performance after the last task, while \eqref{eq:forget} isolates how much of the first task is lost; larger $F$ is worse. We report mean $\pm$ standard deviation across the three seeds. These metrics permit comparison of retained old-task performance and new-task acquisition, but they do not capture false-positive rate (FPR), per-class recall, calibration or operational detection cost.
+
+\subsection{Compared Configurations}
+Four configurations are compared: (1) the JointFT-Mem baseline; (2) baseline + KD with $\beta=0.3$; (3) baseline + DANN with $\lambda_{\max}=0.3$; and (4) baseline + DANN + KD with the same values. The KD weight and DANN strength were explored on seed 1 and the selected settings were then run on all three seeds. Because test accuracy informed the seed-1 selection, the three-seed results are a limited confirmation and not an independent hyper-parameter validation.
+
+%=====================================================================
+\section{Results}
+\label{sec:results}
+
+\subsection{Reproduction of the Released Baseline}
+The authors' released JointFT-Mem run reports, under TAW evaluation, 92.53\% $T_0$ accuracy after $T_0$, 28.67\% $T_0$ accuracy after $T_1$ and 95.40\% $T_1$ accuracy, for an average of 62.04\% and 63.86 points of forgetting. Our seed-1 reproduction obtains 22.78\% on $T_0$ and 96.97\% on $T_1$ after $T_1$. Across three seeds, our baseline reaches $33.78\%\pm14.58$ on $T_0$, $96.46\%\pm0.65$ on $T_1$ and $65.12\%\pm7.33$ on average. The $T_0$ accuracy after $T_1$ varies from 22.78\% to 50.32\% across seeds, which is why we compare over several seeds. The direction matches the released experiment: the new task is learned strongly while much of the old-task performance is lost.
+
+\subsection{KD Weight Sensitivity}
+\begin{table}[t]
+\caption{KD Weight Sensitivity on Seed 1 (TAW Accuracy, \%)}
+\label{tab:beta}
+\centering
+\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+$\beta$ & $T_0$ & $T_1$ & Average & Forgetting \\
+\midrule
+0 (baseline) & 22.78 & 96.97 & 59.88 & 70.40 \\
+0.03 & 25.51 & 96.60 & 61.05 & 67.67 \\
+0.1 & 31.12 & 96.12 & 63.62 & 62.07 \\
+0.3 & 44.52 & 94.50 & 69.51 & 48.66 \\
+0.5 & 51.11 & 87.55 & 69.33 & 42.08 \\
+0.7 & 54.07 & 64.76 & 59.41 & 39.12 \\
+1.0 & 87.58 & 40.80 & 64.19 & 5.60 \\
+\bottomrule
+\end{tabular}
+\end{table}
+Table~\ref{tab:beta} shows how accuracy on each task, the average from \eqref{eq:avg} and forgetting from \eqref{eq:forget} change as the KD weight $\beta$ in \eqref{eq:kdtotal} increases from 0 to 1. Increasing $\beta$ improves $T_0$ retention and reduces forgetting monotonically, but high values increasingly restrict learning on $T_1$. The selected $\beta=0.3$ gives a strong average (69.51\%) while keeping 94.50\% on $T_1$; $\beta=0.5$ has a similar average (69.33\%) but loses more on $T_1$. At $\beta=0.7$ and $1.0$ the $T_1$ accuracy drops to 64.76\% and 40.80\%. At $\beta=1.0$ forgetting is almost absent (5.60 points) but the model has largely stopped adapting, illustrating the stability--plasticity trade-off.
+
+\subsection{Main Comparison Across Three Seeds}
+\begin{table*}[t]
+\caption{TAW Results After $T_1$: Mean $\pm$ Standard Deviation Over Three Seeds (\%). Best Value in Each Column Is Bold}
+\label{tab:main}
+\centering
+\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Configuration & $T_0$ & $T_1$ & Average & Forgetting \\
+\midrule
+Authors' released JointFT-Mem$^{\mathrm{a}}$ & 28.67 & 95.40 & 62.04 & 63.86 \\
+Baseline (3 seeds) & $33.78\pm14.58$ & $\mathbf{96.46\pm0.65}$ & $65.12\pm7.33$ & $57.46\pm13.79$ \\
++ KD & $\mathbf{56.22\pm11.72}$ & $92.24\pm2.01$ & $\mathbf{74.23\pm4.90}$ & $\mathbf{35.01\pm12.16}$ \\
++ DANN & $27.87\pm13.05$ & $93.16\pm3.52$ & $60.52\pm4.89$ & $63.36\pm12.07$ \\
++ DANN + KD & $30.86\pm11.47$ & $92.75\pm1.52$ & $61.81\pm5.60$ & $60.38\pm14.84$ \\
+\bottomrule
+\multicolumn{5}{l}{\footnotesize $^{\mathrm{a}}$Single released run; no variance estimate was supplied. A reference point, not an independent SOTA result.}
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.78\textwidth]{figs/fig2_accuracy.pdf}
+\caption{TAW accuracy after $T_1$ for the four configurations (same data as Table~\ref{tab:main}). Bars show the mean, error bars the standard deviation, and black dots the individual seeds 1, 2 and 3 (left to right) across three seeds.}
+\label{fig:acc}
+\end{figure*}
+
+Table~\ref{tab:main} gives the principal comparison, with the authors' released run as a reference point. That run is a single result and has no standard deviation, whereas the four evaluated configurations use three seeds. KD achieves the highest mean accuracy, the highest $T_0$ accuracy and the lowest forgetting. Relative to the reproduced baseline, KD raises mean accuracy by 9.11 percentage points and $T_0$ accuracy by 22.44 points, and reduces forgetting by 22.44 points; $T_1$ accuracy falls by 4.22 points on average, so the retention gain costs a modest amount of new-task performance. The modifications act only during $T_1$, so all configurations share the same $T_0$ stage; the mean $T_0$ accuracy after $T_0$ is 91.24\%, and forgetting in Table~\ref{tab:main} therefore equals 91.24 minus the $T_0$ accuracy, up to rounding. This is why the $T_0$ gain and the forgetting reduction are both 22.44 points.
+
+Fig.~\ref{fig:acc} plots the same means and standard deviations. KD raises $T_0$ accuracy while $T_1$ stays above 92\%. DANN alone improves neither the mean nor the $T_0$ accuracy relative to the baseline, and the combined model stays below KD alone, so the two interventions are not additive under the tested implementation and settings. The individual seed values show that seed 2 gives the highest $T_0$ accuracy for the baseline, KD and DANN, so much of the large spread (standard deviations of 11 to 15 points) is a shared seed effect, and the matched-seed comparison below is the fairer test.
+
+\subsection{Per-Seed Consistency}
+KD improves mean accuracy over the same-seed baseline on every seed, by 9.63, 5.79 and 11.90 percentage points for seeds 1, 2 and 3 (mean $+9.11$, standard deviation 3.09 over the three paired differences). Its $T_0$ accuracy gains are 21.74, 17.63 and 27.95 points, and the corresponding $T_1$ changes are $-2.47$, $-6.04$ and $-4.14$ points. The direction of the KD effect is therefore consistent across seeds, although three seeds do not establish statistical significance.
+
+DANN lowers mean accuracy relative to the same-seed baseline on all three seeds, with a mean change of $-4.61$ points. The combined DANN+KD configuration changes mean accuracy by $-3.10$, $-12.70$ and $+5.85$ points for seeds 1, 2 and 3 (mean $-3.32$). The sign of the seed-3 value is positive: DANN+KD is below the baseline on seeds 1 and 2 and above it on seed 3, although it is below KD alone on all three. It therefore does not consistently preserve the benefit of KD.
+
+\subsection{DANN Diagnostic}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/fig3_domain.pdf}
+\caption{Domain-classifier accuracy at the first and last epochs of $T_1$ training (seed 1, as reported). The dashed line at 50\% marks chance-level binary domain classification. Only these two endpoints per configuration are available; intermediate epochs are not interpolated.}
+\label{fig:domain}
+\end{figure}
+Fig.~\ref{fig:domain} shows the accuracy of the domain classifier at the first and last epoch on seed 1. With $\lambda_{\max}=0.3$ it falls from 79.8\% to 68.6\%, with $\lambda_{\max}=1.0$ from 74.4\% to 58.6\%, and in the DANN+KD run from 80.9\% to 72.7\%. The decline shows that distinguishing replay exemplars from new-domain samples becomes harder, so the adversarial training does change the features. Accuracy stays above the 50\% chance line, so the domains are not fully confused. The stronger setting $\lambda_{\max}=1.0$ yields a seed-1 average of 56.53\% against 57.65\% for $\lambda_{\max}=0.3$ (baseline 59.88\%), so it was not better, and we kept 0.3. Multi-seed endpoints are not available and are not inferred. Most importantly, reduced domain separability did not translate into better intrusion-detection accuracy.
+
+\subsection{Task-Agnostic Results}
+For seed 1, TAG results follow the same broad pattern. After $T_1$, $T_0$ / $T_1$ / average accuracy is 22.78 / 94.80 / 58.79\% for the baseline, 44.40 / 92.61 / 68.51\% for KD, 18.79 / 94.29 / 56.54\% for DANN and 21.75 / 89.93 / 55.84\% for DANN+KD. The authors' released run reports 28.26 / 93.90 / 61.08\%. These single-seed results support the direction of the TAW findings, but multi-seed TAG statistics were not collected.
+
+%=====================================================================
+\section{Discussion}
+\label{sec:disc}
+
+\subsection{Why KD Helps in This Experiment}
+The KD objective explicitly constrains the $T_0$ head to retain the output behaviour of the frozen $T_0$ model. This addresses the observed failure mode directly: the baseline learns $T_1$ well but loses old-task accuracy. On all three seeds KD improves $T_0$ accuracy and reduces forgetting while $T_1$ accuracy stays above 90\%. KD is therefore the most effective of the evaluated interventions for this two-task sequence. The weight $\beta$ sets the balance between preserving previous outputs and adapting to the new task; Table~\ref{tab:beta} shows that stronger distillation reduces forgetting further but eventually impairs $T_1$ learning. The value 0.3 is a practical compromise in the reported sweep, not a universally optimal one.
+
+\subsection{Why DANN Does Not Improve Accuracy}
+The diagnostic in Fig.~\ref{fig:domain} suggests that adversarial training changes the feature representation, but this does not guarantee better class separation. A plausible explanation is that the dominant failure here is the overwriting of old-task decision boundaries, not a mismatch between marginal feature distributions. KD constrains old-task outputs directly, whereas DANN encourages domain invariance. A further possible factor is that only 100 exemplars represent the old domain. These explanations are hypotheses; no dedicated ablation isolates them.
+
+\subsection{Why the Combination Underperforms KD}
+The combined model is below KD alone on all three seeds. One possible explanation is that the adversarial gradient moves old-domain features towards the new domain, which competes with KD's aim of keeping old-task behaviour fixed (Section~\ref{sec:gap}). The extra domain-classifier forward path may also change the batch-normalization statistics. No control experiment separates these mechanisms, so the evidence supports the empirical conclusion that the tested combination is not beneficial, but not a causal explanation.
+
+\subsection{Effect of Shared Classes}
+Because five classes occur in both tasks, KD's constraint on the $T_0$ head applies to ToN-IoT samples of those classes as well. This may limit adaptation to the shared classes in the new domain, and it is one possible contributor to the 4.22-point drop on $T_1$. We did not test this. A per-class analysis that separates the five shared classes from the five unshared $T_0$ classes would show whether retention and adaptation behave differently for them.
+
+\subsection{Implications for IoT NIDS}
+On the evaluated sequence, preserving previously learned class outputs appears more important than forcing source and target features to be domain-invariant. A security detector should additionally be judged on old-attack retention, new-attack acquisition, FPR (false alarms on benign traffic cost analyst time and can desensitize operators), per-class recall (aggregate accuracy can hide a missed rare attack, and class imbalance in IoT intrusion data has been tackled with oversampling~\cite{shahzad2026}), and behaviour under realistic concept drift, where attack behaviour changes over time, and device drift, where hardware or firmware changes alter benign traffic. The present experiment is a useful first comparison but covers none of these dimensions.
+
+%=====================================================================
+\section{Limitations and Future Work}
+\label{sec:lim}
+Several limitations constrain the conclusions.
+\begin{itemize}
+\item Only three random seeds were evaluated. KD improved the mean accuracy on all three, but we claim no statistical significance.
+\item Seeds 2 and 3 reuse the seed-1 train/test split, so the reported variation excludes variation from data resampling.
+\item The KD weight and DANN strength were selected with seed-1 test accuracy, which introduces selection bias. Hyper-parameters should be tuned on a separate validation split, reserving test data for the final evaluation.
+\item The evaluation covers two tasks, 100 exemplars and 10 epochs. Longer sequences and other memory budgets may behave differently.
+\item Only aggregate TAW results and a limited seed-1 TAG result are available. Per-class precision and recall, FPR, calibration and robustness to unseen attacks were not measured.
+\item Hardware profiling, full-model parameter counts, FLOPs, latency, energy and edge deployment were not measured; the complexity discussion is analytical.
+\item The DANN diagnostic is not a substitute for a controlled study of domain alignment, class-conditional alignment or batch-normalization effects.
+\end{itemize}
+Future work should: (i) tune on validation data only and evaluate additional data splits and longer task sequences; (ii) vary the memory budget and balance the replay memory; (iii) run ablations that isolate GRL strength, domain-head capacity, a DANN variant that does not alter batch-normalization statistics, and the shared-class effect through per-class results; (iv) report FPR, per-class recall and drift-aware metrics such as accuracy per time window or per device group; and (v) benchmark on a specified edge device, reporting parameter count, FLOPs, peak memory, latency and energy, together with quantization. Semi-supervised learning is another relevant direction when labelled target traffic is scarce, but requires an explicit unlabelled-target-data protocol.
+
+\section{Conclusion}
+\label{sec:conc}
+This paper examined two modifications of a replay-based incremental IoT NIDS: KD and DANN training. The reproduced JointFT-Mem baseline achieved high $T_1$ accuracy but retained limited $T_0$ performance. Across three seeds, KD with $\beta=0.3$ raised mean TAW accuracy from 65.12\% to 74.23\% and reduced forgetting from 57.46 to 35.01 percentage points, at a 4.22-point cost on $T_1$. DANN alone and the DANN+KD combination did not improve mean accuracy. KD is therefore the most effective tested intervention for the evaluated two-task sequence, and the findings motivate validation across data splits, task sequences, security-relevant metrics and deployment environments.
+
+\section*{Acknowledgment}
+The authors thank the course instructor, Dr.\ Khuram Shahzad, and the authors of the original incremental-NIDS study for making their code and experiment artifacts publicly available.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+\end{document}
