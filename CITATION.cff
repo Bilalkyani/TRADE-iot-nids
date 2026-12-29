@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: "If you use this work, please cite it as below."
+title: "TRADE: Trade-offs of Replay, Adversarial Alignment and Distillation for Evolving IoT Network Intrusion Detection"
+authors:
+  - family-names: Bilal
+    given-names: Muhammad
+  - family-names: Adil
+    given-names: Usama Bin
+  - family-names: Azam
+    given-names: Jawad ul
+license: MIT
+date-released: 2026-12-28

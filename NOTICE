@@ -1,0 +1,6 @@
+This project builds on https://github.com/jmpr0/incremental-nids (MIT license),
+the code release of Cerasuolo, Bovenzi, Ciuonzo and Pescape, "Adaptable,
+incremental, and explainable network intrusion detection systems for Internet
+of Things", Engineering Applications of Artificial Intelligence, vol. 144, 2025.
+Files derived from that code must keep its copyright and license notice.
+Copy the upstream LICENSE text into third_party/incremental-nids-LICENSE.
